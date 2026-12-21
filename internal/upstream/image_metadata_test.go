@@ -11,7 +11,7 @@ import (
 // testdata 下是两张 64×48 的 WebP：vp8x_alpha.webp 带 alpha，
 // vp8x_no_alpha.webp 无 alpha 但带 XMP（同属 VP8X 容器）。后者在旧版
 // x/image 上会报 "webp: non-Alpha VP8X is not implemented"，
-// 见 https://github.com/basketikun/chatgpt2api/issues/429。
+// 见 https://github.com/zccztt/chatgpt2api/issues/429。
 func TestImageMetadataWebP(t *testing.T) {
 	for _, test := range []struct {
 		name          string

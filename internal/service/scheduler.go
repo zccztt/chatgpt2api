@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
+	"github.com/zccztt/chatgpt2api/internal/config"
 )
 
 type Scheduler struct {

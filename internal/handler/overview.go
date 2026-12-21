@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/service"
+	"github.com/zccztt/chatgpt2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 

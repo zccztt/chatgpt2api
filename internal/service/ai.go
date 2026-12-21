@@ -21,11 +21,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
-	"github.com/basketikun/chatgpt2api/internal/protocol"
-	"github.com/basketikun/chatgpt2api/internal/repository"
-	chatgpt "github.com/basketikun/chatgpt2api/internal/upstream"
 	"github.com/disintegration/imaging"
+	"github.com/zccztt/chatgpt2api/internal/config"
+	"github.com/zccztt/chatgpt2api/internal/protocol"
+	"github.com/zccztt/chatgpt2api/internal/repository"
+	chatgpt "github.com/zccztt/chatgpt2api/internal/upstream"
 )
 
 type AIService struct {
@@ -35,6 +35,7 @@ type AIService struct {
 	logs     *LogService
 	proxy    *ProxyService
 	config   *config.Config
+	channels *imageChannelDispatcher
 	cacheMu  sync.Mutex
 	cache    map[string]cachedProtocol
 }
@@ -80,7 +81,7 @@ type ImageError struct {
 func (e *ImageError) Error() string { return e.Err.Error() }
 
 func NewAIService(accounts *AccountService, catalog *CatalogService, images *ImageService, logs *LogService, proxy *ProxyService, config *config.Config) *AIService {
-	return &AIService{accounts: accounts, catalog: catalog, images: images, logs: logs, proxy: proxy, config: config, cache: map[string]cachedProtocol{}}
+	return &AIService{accounts: accounts, catalog: catalog, images: images, logs: logs, proxy: proxy, config: config, channels: newImageChannelDispatcher(), cache: map[string]cachedProtocol{}}
 }
 
 func (s *AIService) Text(ctx context.Context, modelName string, messages []map[string]any, effort string, search bool, delta func(string) error, callLog *CallLog) (string, error) {
@@ -511,6 +512,15 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	}
 	if s.config.BaseURL != "" {
 		request.BaseURL = s.config.BaseURL
+	}
+	if s.config.UseImageChannelMode() && callLog.identity.Role == "admin" {
+		channels := s.config.ActiveImageChannels()
+		if len(channels) == 0 {
+			err := newImageError(errors.New("已启用中转渠道模式，但没有可用的生图渠道"))
+			callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
+			return nil, err
+		}
+		return s.imagesViaChannels(ctx, request, callLog, channels)
 	}
 	request.Images = applyMasks(request.Images, request.Masks)
 	results := make([]ImageResult, request.Count)

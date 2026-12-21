@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
-	"github.com/basketikun/chatgpt2api/internal/service"
-	"github.com/basketikun/chatgpt2api/internal/upstream"
+	"github.com/zccztt/chatgpt2api/internal/config"
+	"github.com/zccztt/chatgpt2api/internal/service"
+	"github.com/zccztt/chatgpt2api/internal/upstream"
 )
 
 func TestOpenAIBackendAccountIntegration(t *testing.T) {

@@ -3,8 +3,8 @@ package handler
 import (
 	"time"
 	"errors"
-	"github.com/basketikun/chatgpt2api/internal/repository"
-	"github.com/basketikun/chatgpt2api/internal/service"
+	"github.com/zccztt/chatgpt2api/internal/repository"
+	"github.com/zccztt/chatgpt2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"strconv"

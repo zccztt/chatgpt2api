@@ -55,7 +55,7 @@ services:
       start_period: 30s
 
   app:
-    image: ghcr.io/basketikun/chatgpt2api:latest
+    image: ghcr.io/zccztt/chatgpt2api:latest
     container_name: chatgpt2api
     restart: unless-stopped
     depends_on:

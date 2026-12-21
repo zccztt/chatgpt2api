@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
+	"github.com/zccztt/chatgpt2api/internal/config"
 )
 
 func TestOpenAIBackendMemorySettings(t *testing.T) {

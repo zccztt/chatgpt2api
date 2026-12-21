@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
-	"github.com/basketikun/chatgpt2api/internal/repository"
+	"github.com/zccztt/chatgpt2api/internal/config"
+	"github.com/zccztt/chatgpt2api/internal/repository"
 )
 
 // 没有任何可用账号时应该立即返回 429 insufficient_quota，而不是每秒轮询直到客户端超时。

@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/repository"
-	chatgpt "github.com/basketikun/chatgpt2api/internal/upstream"
+	"github.com/zccztt/chatgpt2api/internal/repository"
+	chatgpt "github.com/zccztt/chatgpt2api/internal/upstream"
 )
 
 const codexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"

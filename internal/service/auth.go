@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/repository"
+	"github.com/zccztt/chatgpt2api/internal/repository"
 	"github.com/google/uuid"
 )
 

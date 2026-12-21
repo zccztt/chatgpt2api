@@ -11,7 +11,7 @@ import (
 	tls_client "github.com/bogdanfinn/tls-client"
 	"github.com/bogdanfinn/tls-client/profiles"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
+	"github.com/zccztt/chatgpt2api/internal/config"
 )
 
 // prepareProvider 复用真实 TLS 客户端，但不走代理，便于把请求打到本地 httptest。

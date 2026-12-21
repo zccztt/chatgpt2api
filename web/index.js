@@ -2953,7 +2953,7 @@ Alpine.data("logs", () => {
 const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
-  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "image_account_daily_limit", "remove_conversation_after_result"] },
+  { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "image_account_daily_limit", "image_channel_mode", "remove_conversation_after_result"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
   { key: "proxy", label: "网络代理", fields: ["proxy"] },
   { key: "clearance", label: "FlareSolverr", fields: ["proxy_runtime"] },
@@ -2965,6 +2965,8 @@ Alpine.data("settings", () => ({
   config: null,
   saved: null,
   busy: "",
+  imageChannels: [],
+  channelForm: { open: false, id: "", name: "", base_url: "", model: "", api_key: "", enabled: true, concurrency: 1, has_api_key: false, saving: false },
   targetUrl: "https://chatgpt.com",
   results: {},
   onOff: [[true, "开启"], [false, "关闭"]],
@@ -2990,10 +2992,67 @@ Alpine.data("settings", () => ({
 
   async load() {
     try {
-      const { config } = await api("/api/settings");
+      const [{ config }, { items }] = await Promise.all([api("/api/settings"), api("/api/settings/image-channels")]);
       this.config = config;
       this.saved = JSON.parse(JSON.stringify(config));
+      this.imageChannels = items || [];
       this.results = {};
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+
+  openImageChannel(item = null) {
+    this.channelForm = {
+      open: true,
+      id: item?.id ?? "",
+      name: item?.name ?? "",
+      base_url: item?.base_url ?? "",
+      model: item?.model ?? "",
+      api_key: "",
+      enabled: item?.enabled ?? true,
+      concurrency: item?.concurrency ?? 1,
+      has_api_key: item?.has_api_key ?? false,
+      saving: false,
+    };
+  },
+
+  async refreshImageChannels() {
+    const { items } = await api("/api/settings/image-channels");
+    this.imageChannels = items || [];
+  },
+
+  async saveImageChannel() {
+    const form = this.channelForm;
+    form.saving = true;
+    try {
+      const body = {
+        ...(form.id && { id: form.id }),
+        name: form.name,
+        base_url: form.base_url,
+        model: form.model,
+        ...(form.api_key && { api_key: form.api_key }),
+        enabled: form.enabled,
+        concurrency: form.concurrency,
+      };
+      await api("/api/settings/image-channels", { method: "POST", body });
+      await this.refreshImageChannels();
+      form.api_key = "";
+      this.channelForm.open = false;
+      toast("中转渠道已保存", "success");
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      form.saving = false;
+    }
+  },
+
+  async deleteImageChannel(item) {
+    if (!await confirmDialog({ title: "删除图片渠道", text: `删除「${item.name}」后，新任务不会再使用该渠道。`, ok: "删除" })) return;
+    try {
+      await api(`/api/settings/image-channels/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      await this.refreshImageChannels();
+      toast("中转渠道已删除", "success");
     } catch (error) {
       toast(error.message);
     }
@@ -3236,7 +3295,7 @@ Alpine.store("app", {
   async openReleases() {
     this.releasesOpen = true;
     this.checking = true;
-    const base = "https://raw.githubusercontent.com/basketikun/chatgpt2api/main";
+    const base = "https://raw.githubusercontent.com/zccztt/chatgpt2api/main";
     const [version, changelog] = await Promise.all([fetch(`${base}/VERSION`).then((r) => r.text()), fetch(`${base}/CHANGELOG.md`).then((r) => r.text())]).finally(() => this.checking = false);
     this.latest = version.split("\n")[0];
     this.releases = parseChangelog(changelog);

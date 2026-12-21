@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,17 +45,39 @@ type AccountSettings struct {
 }
 
 type ImageSettings struct {
-	RetentionDays          int          `yaml:"retention_days" json:"retention_days"`
-	PollTimeoutSeconds     int          `yaml:"poll_timeout_secs" json:"poll_timeout_secs"`
-	PollIntervalSeconds    float64      `yaml:"poll_interval_secs" json:"poll_interval_secs"`
-	PollInitialWaitSeconds float64      `yaml:"poll_initial_wait_secs" json:"poll_initial_wait_secs"`
-	AccountConcurrency     int          `yaml:"account_concurrency" json:"account_concurrency"`
-	AccountRetries         int          `yaml:"account_retries" json:"account_retries"`
-	AccountDailyLimit      int          `yaml:"account_daily_limit" json:"account_daily_limit"`
-	CodexModel             string       `yaml:"codex_model" json:"codex_model"`
-	CodexImageModel        string       `yaml:"codex_image_model" json:"codex_image_model"`
-	MinFreeMB              int          `yaml:"min_free_mb" json:"min_free_mb"`
-	Storage                ImageStorage `yaml:"storage" json:"storage"`
+	RetentionDays          int            `yaml:"retention_days" json:"retention_days"`
+	PollTimeoutSeconds     int            `yaml:"poll_timeout_secs" json:"poll_timeout_secs"`
+	PollIntervalSeconds    float64        `yaml:"poll_interval_secs" json:"poll_interval_secs"`
+	PollInitialWaitSeconds float64        `yaml:"poll_initial_wait_secs" json:"poll_initial_wait_secs"`
+	AccountConcurrency     int            `yaml:"account_concurrency" json:"account_concurrency"`
+	AccountRetries         int            `yaml:"account_retries" json:"account_retries"`
+	AccountDailyLimit      int            `yaml:"account_daily_limit" json:"account_daily_limit"`
+	ChannelMode            bool           `yaml:"channel_mode" json:"channel_mode"`
+	Channels               []ImageChannel `yaml:"channels" json:"channels"`
+	CodexModel             string         `yaml:"codex_model" json:"codex_model"`
+	CodexImageModel        string         `yaml:"codex_image_model" json:"codex_image_model"`
+	MinFreeMB              int            `yaml:"min_free_mb" json:"min_free_mb"`
+	Storage                ImageStorage   `yaml:"storage" json:"storage"`
+}
+
+type ImageChannel struct {
+	ID          string `yaml:"id" json:"id"`
+	Name        string `yaml:"name" json:"name"`
+	BaseURL     string `yaml:"base_url" json:"base_url"`
+	Model       string `yaml:"model" json:"model"`
+	APIKey      string `yaml:"api_key" json:"-"`
+	Enabled     bool   `yaml:"enabled" json:"enabled"`
+	Concurrency int    `yaml:"concurrency" json:"concurrency"`
+}
+
+type PublicImageChannel struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	BaseURL     string `json:"base_url"`
+	Model       string `json:"model"`
+	Enabled     bool   `json:"enabled"`
+	Concurrency int    `json:"concurrency"`
+	HasAPIKey   bool   `json:"has_api_key"`
 }
 
 type ImageStorage struct {
@@ -163,6 +186,9 @@ func (c *Config) Public() map[string]any {
 func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if enablingImageChannels, ok := values["image_channel_mode"].(bool); ok && enablingImageChannels && !hasActiveImageChannel(c.Image.Channels) {
+		return nil, errors.New("请先添加至少一个已启用且配置了 API Key 的图片渠道")
+	}
 	image, _ := c.raw["image"].(map[string]any)
 	if image == nil {
 		image = map[string]any{}
@@ -171,7 +197,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	if account == nil {
 		account = map[string]any{}
 	}
-	imageFields := map[string]string{"image_retention_days": "retention_days", "image_poll_timeout_secs": "poll_timeout_secs", "image_poll_interval_secs": "poll_interval_secs", "image_poll_initial_wait_secs": "poll_initial_wait_secs", "image_account_concurrency": "account_concurrency", "image_account_retries": "account_retries", "image_account_daily_limit": "account_daily_limit", "image_codex_model": "codex_model", "image_codex_image_model": "codex_image_model", "image_min_free_mb": "min_free_mb"}
+	imageFields := map[string]string{"image_retention_days": "retention_days", "image_poll_timeout_secs": "poll_timeout_secs", "image_poll_interval_secs": "poll_interval_secs", "image_poll_initial_wait_secs": "poll_initial_wait_secs", "image_account_concurrency": "account_concurrency", "image_account_retries": "account_retries", "image_account_daily_limit": "account_daily_limit", "image_channel_mode": "channel_mode", "image_codex_model": "codex_model", "image_codex_image_model": "codex_image_model", "image_min_free_mb": "min_free_mb"}
 	accountFields := map[string]string{"refresh_account_interval_minute": "refresh_interval_minute", "auto_remove_invalid_accounts": "auto_remove_invalid", "remove_conversation_after_result": "remove_conversation_after_result"}
 	for field, key := range imageFields {
 		if value, ok := values[field]; ok {
@@ -239,6 +265,8 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_account_concurrency"] = c.Image.AccountConcurrency
 	result["image_account_retries"] = c.Image.AccountRetries
 	result["image_account_daily_limit"] = c.Image.AccountDailyLimit
+	result["image_channel_mode"] = c.Image.ChannelMode
+	result["image_channels"] = c.publicImageChannelsLocked()
 	result["image_codex_model"] = c.Image.CodexModel
 	result["image_codex_image_model"] = c.Image.CodexImageModel
 	result["image_min_free_mb"] = c.Image.MinFreeMB
@@ -253,6 +281,162 @@ func (c *Config) publicLocked() map[string]any {
 	result["image_storage"] = storage
 	maskSecrets(result)
 	return result
+}
+
+func (c *Config) publicImageChannelsLocked() []PublicImageChannel {
+	items := make([]PublicImageChannel, 0, len(c.Image.Channels))
+	for _, channel := range c.Image.Channels {
+		items = append(items, PublicImageChannel{
+			ID:          channel.ID,
+			Name:        channel.Name,
+			BaseURL:     channel.BaseURL,
+			Model:       channel.Model,
+			Enabled:     channel.Enabled,
+			Concurrency: channel.Concurrency,
+			HasAPIKey:   channel.APIKey != "",
+		})
+	}
+	return items
+}
+
+func (c *Config) ImageChannels() []PublicImageChannel {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.publicImageChannelsLocked()
+}
+
+func (c *Config) ActiveImageChannels() []ImageChannel {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	items := make([]ImageChannel, 0, len(c.Image.Channels))
+	for _, channel := range c.Image.Channels {
+		if channel.Enabled && channel.APIKey != "" && channel.ID != "" {
+			items = append(items, channel)
+		}
+	}
+	return items
+}
+
+func hasActiveImageChannel(channels []ImageChannel) bool {
+	for _, channel := range channels {
+		if channel.Enabled && channel.APIKey != "" && channel.ID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Config) UseImageChannelMode() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Image.ChannelMode
+}
+
+func (c *Config) SaveImageChannel(channel ImageChannel) (PublicImageChannel, error) {
+	channel.ID = strings.TrimSpace(channel.ID)
+	channel.Name = strings.TrimSpace(channel.Name)
+	channel.BaseURL = strings.TrimRight(strings.TrimSpace(channel.BaseURL), "/")
+	channel.Model = strings.TrimSpace(channel.Model)
+	channel.APIKey = strings.TrimSpace(channel.APIKey)
+	if channel.ID == "" || channel.Name == "" || channel.BaseURL == "" || channel.Model == "" {
+		return PublicImageChannel{}, errors.New("渠道编号、名称、地址和模型均为必填项")
+	}
+	if len(channel.Name) > 64 || len(channel.Model) > 128 || len(channel.APIKey) > 4096 || strings.ContainsAny(channel.APIKey, "\r\n") {
+		return PublicImageChannel{}, errors.New("渠道字段长度或格式不正确")
+	}
+	endpoint, err := url.Parse(channel.BaseURL)
+	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return PublicImageChannel{}, errors.New("渠道地址须为不含账号、密码和查询参数的 HTTP 或 HTTPS 地址")
+	}
+	if channel.Concurrency == 0 {
+		channel.Concurrency = 1
+	}
+	if channel.Concurrency < 1 || channel.Concurrency > 64 {
+		return PublicImageChannel{}, errors.New("单渠道并发上限须在 1 到 64 之间")
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	channels := append([]ImageChannel(nil), c.Image.Channels...)
+	index := -1
+	for i := range channels {
+		if channels[i].ID == channel.ID {
+			index = i
+			break
+		}
+	}
+	if index >= 0 && channel.APIKey == "" {
+		channel.APIKey = channels[index].APIKey
+	}
+	if channel.APIKey == "" {
+		return PublicImageChannel{}, errors.New("请填写渠道 API Key")
+	}
+	if index >= 0 {
+		channels[index] = channel
+	} else {
+		channels = append(channels, channel)
+	}
+	if c.Image.ChannelMode && !hasActiveImageChannel(channels) {
+		return PublicImageChannel{}, errors.New("启用中转模式时至少保留一个已启用且配置了 API Key 的图片渠道")
+	}
+	if err := c.persistImageChannelsLocked(channels); err != nil {
+		return PublicImageChannel{}, err
+	}
+	return PublicImageChannel{ID: channel.ID, Name: channel.Name, BaseURL: channel.BaseURL, Model: channel.Model, Enabled: channel.Enabled, Concurrency: channel.Concurrency, HasAPIKey: true}, nil
+}
+
+func (c *Config) DeleteImageChannel(id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	index := -1
+	for i := range c.Image.Channels {
+		if c.Image.Channels[i].ID == id {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return errors.New("图片渠道不存在")
+	}
+	channels := make([]ImageChannel, 0, len(c.Image.Channels)-1)
+	channels = append(channels, c.Image.Channels[:index]...)
+	channels = append(channels, c.Image.Channels[index+1:]...)
+	if c.Image.ChannelMode && !hasActiveImageChannel(channels) {
+		return errors.New("请先关闭图片中转模式，再删除最后一个已启用渠道")
+	}
+	return c.persistImageChannelsLocked(channels)
+}
+
+func (c *Config) persistImageChannelsLocked(channels []ImageChannel) error {
+	imageSettings := map[string]any{}
+	if current, ok := c.raw["image"].(map[string]any); ok {
+		for key, value := range current {
+			imageSettings[key] = value
+		}
+	}
+	imageSettings["channels"] = channels
+	nextRaw := make(map[string]any, len(c.raw)+1)
+	for key, value := range c.raw {
+		nextRaw[key] = value
+	}
+	nextRaw["image"] = imageSettings
+	data, err := yaml.Marshal(nextRaw)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(c.path, data, 0600); err != nil {
+		return err
+	}
+	if err := os.Chmod(c.path, 0600); err != nil {
+		return err
+	}
+	var current Config
+	if err := yaml.Unmarshal(data, &current); err != nil {
+		return err
+	}
+	c.raw = nextRaw
+	c.Image = current.Image
+	return nil
 }
 func publicCopy(values map[string]any) map[string]any {
 	data, _ := yaml.Marshal(values)

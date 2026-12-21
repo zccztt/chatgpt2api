@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
-	chatgpt "github.com/basketikun/chatgpt2api/internal/upstream"
+	"github.com/zccztt/chatgpt2api/internal/config"
+	chatgpt "github.com/zccztt/chatgpt2api/internal/upstream"
 )
 
 const speechCacheTTL = 10 * time.Minute

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/repository"
-	chatgpt "github.com/basketikun/chatgpt2api/internal/upstream"
+	"github.com/zccztt/chatgpt2api/internal/repository"
+	chatgpt "github.com/zccztt/chatgpt2api/internal/upstream"
 )
 
 func TestClassifyAssistantNoImageText(t *testing.T) {

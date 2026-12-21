@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
-	"github.com/basketikun/chatgpt2api/internal/repository"
+	"github.com/zccztt/chatgpt2api/internal/config"
+	"github.com/zccztt/chatgpt2api/internal/repository"
 	_ "golang.org/x/image/webp"
 )
 

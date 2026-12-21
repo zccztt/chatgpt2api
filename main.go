@@ -11,10 +11,10 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
-	"github.com/basketikun/chatgpt2api/internal/handler"
-	"github.com/basketikun/chatgpt2api/internal/repository"
-	"github.com/basketikun/chatgpt2api/internal/service"
+	"github.com/zccztt/chatgpt2api/internal/config"
+	"github.com/zccztt/chatgpt2api/internal/handler"
+	"github.com/zccztt/chatgpt2api/internal/repository"
+	"github.com/zccztt/chatgpt2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 

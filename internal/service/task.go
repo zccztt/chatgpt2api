@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/basketikun/chatgpt2api/internal/config"
-	"github.com/basketikun/chatgpt2api/internal/repository"
+	"github.com/zccztt/chatgpt2api/internal/config"
+	"github.com/zccztt/chatgpt2api/internal/repository"
 )
 
 const maxActiveTasks = 10
