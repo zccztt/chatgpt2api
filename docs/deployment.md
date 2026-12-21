@@ -3,7 +3,7 @@
 ## 部署
 
 ```bash
-git clone git@github.com:basketikun/chatgpt2api.git
+git clone git@github.com:zccztt/chatgpt2api.git
 cd chatgpt2api
 cp config.example.yaml config.yaml
 ```
