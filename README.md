@@ -20,7 +20,7 @@
 ### Docker 运行
 
 ```bash
-git clone git@github.com:basketikun/chatgpt2api.git
+git clone git@github.com:zccztt/chatgpt2api.git
 cd chatgpt2api
 docker compose up -d
 ```
@@ -352,11 +352,11 @@ curl http://localhost:8000/v1/audio/transcriptions \
 
 感谢所有为本项目做出贡献的开发者：
 
-<a href="https://github.com/basketikun/chatgpt2api/graphs/contributors">
-  <img alt="Contributors" src="https://contrib.rocks/image?repo=basketikun/chatgpt2api" />
+<a href="https://github.com/zccztt/chatgpt2api/graphs/contributors">
+  <img alt="Contributors" src="https://contrib.rocks/image?repo=zccztt/chatgpt2api" />
 </a>
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/chart?repos=basketikun/chatgpt2api&type=date&legend=top-left)](https://www.star-history.com/?repos=basketikun%2Fchatgpt2api&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/chart?repos=zccztt/chatgpt2api&type=date&legend=top-left)](https://www.star-history.com/?repos=zccztt%2Fchatgpt2api&type=date&legend=top-left)
 
