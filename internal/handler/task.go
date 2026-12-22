@@ -6,10 +6,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/zccztt/chatgpt2api/internal/config"
 	"github.com/zccztt/chatgpt2api/internal/repository"
 	"github.com/zccztt/chatgpt2api/internal/service"
-	"github.com/gin-gonic/gin"
 )
 
 type TaskHandler struct {
@@ -52,8 +52,8 @@ func (h *TaskHandler) imageGeneration(c *gin.Context) {
 	if body.Count == 0 {
 		body.Count = 1
 	}
-	if body.Count < 1 || body.Count > 4 {
-		writeError(c, http.StatusBadRequest, errors.New("n must be between 1 and 4"))
+	if body.Count < 1 || body.Count > service.MaxImageBatchCount {
+		writeError(c, http.StatusBadRequest, errors.New("n must be between 1 and "+strconv.Itoa(service.MaxImageBatchCount)))
 		return
 	}
 	if body.Quality == "" {

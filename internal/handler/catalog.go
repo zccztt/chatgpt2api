@@ -3,10 +3,11 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/zccztt/chatgpt2api/internal/config"
 	"github.com/zccztt/chatgpt2api/internal/service"
-	"github.com/gin-gonic/gin"
 )
 
 type CatalogHandler struct {
@@ -27,10 +28,25 @@ func (h *CatalogHandler) list(c *gin.Context) {
 		writeError(c, http.StatusBadGateway, err)
 		return
 	}
+	channelModels := map[string]bool{}
+	if h.config.UseImageChannelMode() {
+		for _, channel := range h.config.ActiveImageChannels() {
+			for _, model := range append(append([]string(nil), channel.Models...), channel.Model) {
+				if model = strings.TrimSpace(model); model != "" {
+					channelModels[model] = true
+				}
+			}
+		}
+	}
+	admin := identity(c).Role == "admin"
 	data := make([]gin.H, 0, len(ids))
 	for _, id := range ids {
+		isChannelModel := channelModels[id]
+		if isChannelModel && !admin {
+			continue
+		}
 		item := gin.H{"id": id, "object": "model", "created": 0, "owned_by": "chatgpt2api", "permission": []any{}, "root": id, "parent": nil}
-		if id == h.config.ImageModelName {
+		if id == h.config.ImageModelName || isChannelModel {
 			item["type"] = "image"
 		}
 		data = append(data, item)

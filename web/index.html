@@ -1597,7 +1597,7 @@
                 <div class="vstack vstack-sm">
                   <div role="alert" class="alert alert-soft alert-info">
                     <ui-icon name="info" class="icon-sm"></ui-icon>
-                    <span>填写 OpenAI Images 兼容的 Base URL（通常以 /v1 结尾）、上游模型和 API Key。参考图编辑和图生图需支持 /images/edits，多图以 image[] 上传，响应需包含 b64_json。</span>
+                    <span>填写 OpenAI Images 兼容的 Base URL（通常以 /v1 结尾），也支持填写完整的异步接口地址，例如 /api/image-tasks/generations。模型会从渠道自动读取并支持多选，API Key 必填。异步接口会自动轮询 /api/image-tasks 获取结果。</span>
                   </div>
                   <div class="row row-end">
                     <button type="button" class="btn btn-sm btn-primary" @click="openImageChannel()"><ui-icon name="plus" class="icon-sm"></ui-icon>添加渠道</button>
@@ -1610,7 +1610,7 @@
                           <tr>
                             <td><span class="font-medium" x-text="item.name"></span><span class="text-xs text-muted" x-show="!item.has_api_key">未配置 Key</span></td>
                             <td class="mono truncate" :title="item.base_url" x-text="item.base_url"></td>
-                            <td class="mono" x-text="item.model"></td>
+                            <td class="mono" x-text="(item.models || (item.model ? [item.model] : [])).join(', ')"></td>
                             <td class="num" x-text="item.concurrency"></td>
                             <td><span class="badge badge-sm badge-soft" :class="item.enabled && item.has_api_key ? 'badge-success' : 'badge-neutral'" x-text="item.enabled && item.has_api_key ? '启用' : '停用'"></span></td>
                             <td><div class="row row-end row-xs"><button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-left" data-tip="编辑渠道" :aria-label="`编辑${item.name}`" @click="openImageChannel(item)"><ui-icon name="pencil" class="icon-sm"></ui-icon></button><button type="button" class="btn btn-ghost btn-sm btn-square text-danger tooltip tooltip-left" data-tip="删除渠道" :aria-label="`删除${item.name}`" @click="deleteImageChannel(item)"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button></div></td>
@@ -1761,16 +1761,24 @@
           </div>
           <div class="field">
             <label class="field-label" for="image-channel-url">Base URL</label>
-            <input id="image-channel-url" class="input input-sm mono" type="url" x-model.trim="channelForm.base_url" placeholder="https://api.example.com/v1" required>
+            <input id="image-channel-url" class="input input-sm mono" type="url" x-model.trim="channelForm.base_url" @input="invalidateImageChannelModels()" @blur="fetchImageChannelModels(false, true)" placeholder="https://api.example.com/v1 或完整 /generations 地址" required>
           </div>
           <div class="field">
-            <label class="field-label" for="image-channel-model">上游模型</label>
-            <input id="image-channel-model" class="input input-sm mono" x-model.trim="channelForm.model" placeholder="gpt-image-1" required>
+            <label class="field-label" for="image-channel-models">上游模型</label>
+            <div class="vstack vstack-xs">
+              <div class="row row-xs">
+                <ui-select id="image-channel-models" class="grow" multiple placeholder="先获取模型" x-model="channelForm.models">
+                  <template x-for="model in channelForm.model_options" :key="model"><option :value="model" x-text="model"></option></template>
+                </ui-select>
+                <button type="button" class="btn btn-sm" :disabled="channelForm.loading_models || !channelForm.base_url" @click="fetchImageChannelModels()"><span class="loading loading-spinner loading-xs" x-show="channelForm.loading_models"></span><ui-icon name="refresh-cw" class="icon-sm" x-show="!channelForm.loading_models"></ui-icon>获取模型</button>
+              </div>
+              <span class="text-xs text-muted">模型从渠道的模型接口自动读取，可多选。每张图会使用请求模型匹配的渠道模型。</span>
+            </div>
           </div>
           <div class="field">
             <label class="field-label" for="image-channel-key">API Key</label>
             <label class="input input-sm">
-              <input id="image-channel-key" class="grow mono" type="password" x-model="channelForm.api_key" :placeholder="channelForm.has_api_key ? '留空则保留现有 Key' : '填写渠道 API Key'" :required="!channelForm.has_api_key" autocomplete="new-password">
+                <input id="image-channel-key" class="grow mono" type="password" x-model="channelForm.api_key" @input="invalidateImageChannelModels()" @blur="fetchImageChannelModels(false, true)" :placeholder="channelForm.has_api_key ? '留空则保留现有 Key' : '填写渠道 API Key'" :required="!channelForm.has_api_key" autocomplete="new-password">
             </label>
           </div>
           <div class="field">
@@ -1780,7 +1788,7 @@
           <label class="check-row"><input type="checkbox" class="checkbox checkbox-sm" x-model="channelForm.enabled"><span>启用渠道</span></label>
           <div class="modal-action">
             <button type="button" class="btn btn-sm" @click="channelForm.open = false">取消</button>
-            <button type="submit" class="btn btn-sm btn-primary" :disabled="channelForm.saving"><span class="loading loading-spinner loading-xs" x-show="channelForm.saving"></span>保存</button>
+            <button type="submit" class="btn btn-sm btn-primary" :disabled="channelForm.saving || channelForm.loading_models || !channelForm.models.length"><span class="loading loading-spinner loading-xs" x-show="channelForm.saving || channelForm.loading_models"></span>保存</button>
           </div>
         </form>
         <form method="dialog" class="modal-backdrop"><button>关闭</button></form>

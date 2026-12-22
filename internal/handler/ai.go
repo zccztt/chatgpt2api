@@ -17,10 +17,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/zccztt/chatgpt2api/internal/config"
 	"github.com/zccztt/chatgpt2api/internal/protocol"
 	"github.com/zccztt/chatgpt2api/internal/service"
-	"github.com/gin-gonic/gin"
 )
 
 type AIHandler struct {
@@ -665,8 +665,8 @@ func validateImageRequest(c *gin.Context, result service.ImageRequest) (service.
 	if result.Prompt == "" {
 		return result, errors.New("prompt is required")
 	}
-	if result.Count < 1 || result.Count > 4 {
-		return result, errors.New("n must be between 1 and 4")
+	if result.Count < 1 || result.Count > service.MaxImageBatchCount {
+		return result, errors.New("n must be between 1 and " + strconv.Itoa(service.MaxImageBatchCount))
 	}
 	if strings.HasSuffix(c.Request.URL.Path, "/edits") && len(result.Images) == 0 {
 		return result, errors.New("image file or image_url is required")

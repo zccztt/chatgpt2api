@@ -2973,7 +2973,7 @@ Alpine.data("settings", () => ({
   saved: null,
   busy: "",
   imageChannels: [],
-  channelForm: { open: false, id: "", name: "", base_url: "", model: "", api_key: "", enabled: true, concurrency: 1, has_api_key: false, saving: false },
+  channelForm: { open: false, id: "", name: "", base_url: "", models: [], model_options: [], model_fetch_key: "", api_key: "", enabled: true, concurrency: 1, has_api_key: false, loading_models: false, saving: false },
   targetUrl: "https://chatgpt.com",
   results: {},
   onOff: [[true, "开启"], [false, "关闭"]],
@@ -3015,11 +3015,14 @@ Alpine.data("settings", () => ({
       id: item?.id ?? "",
       name: item?.name ?? "",
       base_url: item?.base_url ?? "",
-      model: item?.model ?? "",
+      models: [...(item?.models || (item?.model ? [item.model] : []))],
+      model_options: [...(item?.models || (item?.model ? [item.model] : []))],
+      model_fetch_key: "",
       api_key: "",
       enabled: item?.enabled ?? true,
       concurrency: item?.concurrency ?? 1,
       has_api_key: item?.has_api_key ?? false,
+      loading_models: false,
       saving: false,
     };
   },
@@ -3027,6 +3030,15 @@ Alpine.data("settings", () => ({
   async refreshImageChannels() {
     const { items } = await api("/api/settings/image-channels");
     this.imageChannels = items || [];
+  },
+
+  invalidateImageChannelModels() {
+    const form = this.channelForm;
+    form.model_fetch_key = "";
+    form.model_options = [];
+    form.models = [];
+    form.model_fetch_seq = (form.model_fetch_seq || 0) + 1;
+    form.loading_models = false;
   },
 
   async saveImageChannel() {
@@ -3037,7 +3049,7 @@ Alpine.data("settings", () => ({
         ...(form.id && { id: form.id }),
         name: form.name,
         base_url: form.base_url,
-        model: form.model,
+        models: form.models,
         ...(form.api_key && { api_key: form.api_key }),
         enabled: form.enabled,
         concurrency: form.concurrency,
@@ -3051,6 +3063,38 @@ Alpine.data("settings", () => ({
       toast(error.message);
     } finally {
       form.saving = false;
+    }
+  },
+
+  async fetchImageChannelModels(force = false, silent = false) {
+    const form = this.channelForm;
+    const baseUrl = String(form.base_url || "").trim();
+    if (!baseUrl) {
+      if (!silent) toast("请先填写渠道地址");
+      return;
+    }
+    const accessKey = form.api_key || (form.has_api_key ? "saved" : "");
+    const fetchKey = `${baseUrl}|${accessKey}`;
+    if (!force && form.model_fetch_key === fetchKey && form.model_options.length) return;
+    const sequence = (form.model_fetch_seq || 0) + 1;
+    form.model_fetch_seq = sequence;
+    form.loading_models = true;
+    try {
+      const { models } = await api("/api/settings/image-channels/models", {
+        method: "POST",
+        body: { ...(form.id && { id: form.id }), base_url: baseUrl, ...(form.api_key && { api_key: form.api_key }) },
+      });
+      if (sequence !== form.model_fetch_seq) return;
+      const previous = new Set(form.models);
+      form.model_options = models || [];
+      form.models = form.model_options.filter((model) => previous.has(model));
+      if (!form.models.length) form.models = [...form.model_options];
+      form.model_fetch_key = fetchKey;
+      if (!silent) toast(`已获取 ${form.model_options.length} 个模型`, "success");
+    } catch (error) {
+      if (sequence === form.model_fetch_seq && !silent) toast(error.message);
+    } finally {
+      if (sequence === form.model_fetch_seq) form.loading_models = false;
     }
   },
 

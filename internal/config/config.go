@@ -61,23 +61,25 @@ type ImageSettings struct {
 }
 
 type ImageChannel struct {
-	ID          string `yaml:"id" json:"id"`
-	Name        string `yaml:"name" json:"name"`
-	BaseURL     string `yaml:"base_url" json:"base_url"`
-	Model       string `yaml:"model" json:"model"`
-	APIKey      string `yaml:"api_key" json:"-"`
-	Enabled     bool   `yaml:"enabled" json:"enabled"`
-	Concurrency int    `yaml:"concurrency" json:"concurrency"`
+	ID          string   `yaml:"id" json:"id"`
+	Name        string   `yaml:"name" json:"name"`
+	BaseURL     string   `yaml:"base_url" json:"base_url"`
+	Model       string   `yaml:"model,omitempty" json:"model,omitempty"` // legacy single-model configuration
+	Models      []string `yaml:"models,omitempty" json:"models,omitempty"`
+	APIKey      string   `yaml:"api_key" json:"-"`
+	Enabled     bool     `yaml:"enabled" json:"enabled"`
+	Concurrency int      `yaml:"concurrency" json:"concurrency"`
 }
 
 type PublicImageChannel struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	BaseURL     string `json:"base_url"`
-	Model       string `json:"model"`
-	Enabled     bool   `json:"enabled"`
-	Concurrency int    `json:"concurrency"`
-	HasAPIKey   bool   `json:"has_api_key"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	BaseURL     string   `json:"base_url"`
+	Model       string   `json:"model,omitempty"`
+	Models      []string `json:"models"`
+	Enabled     bool     `json:"enabled"`
+	Concurrency int      `json:"concurrency"`
+	HasAPIKey   bool     `json:"has_api_key"`
 }
 
 type ImageStorage struct {
@@ -286,11 +288,17 @@ func (c *Config) publicLocked() map[string]any {
 func (c *Config) publicImageChannelsLocked() []PublicImageChannel {
 	items := make([]PublicImageChannel, 0, len(c.Image.Channels))
 	for _, channel := range c.Image.Channels {
+		models := imageChannelModels(channel)
+		legacyModel := ""
+		if len(models) > 0 {
+			legacyModel = models[0]
+		}
 		items = append(items, PublicImageChannel{
 			ID:          channel.ID,
 			Name:        channel.Name,
 			BaseURL:     channel.BaseURL,
-			Model:       channel.Model,
+			Model:       legacyModel,
+			Models:      models,
 			Enabled:     channel.Enabled,
 			Concurrency: channel.Concurrency,
 			HasAPIKey:   channel.APIKey != "",
@@ -317,6 +325,19 @@ func (c *Config) ActiveImageChannels() []ImageChannel {
 	return items
 }
 
+// ImageChannelAPIKey is used only by the server-side model discovery endpoint.
+// It never appears in public configuration responses.
+func (c *Config) ImageChannelAPIKey(id string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, channel := range c.Image.Channels {
+		if channel.ID == id && channel.APIKey != "" {
+			return channel.APIKey, true
+		}
+	}
+	return "", false
+}
+
 func hasActiveImageChannel(channels []ImageChannel) bool {
 	for _, channel := range channels {
 		if channel.Enabled && channel.APIKey != "" && channel.ID != "" {
@@ -337,12 +358,19 @@ func (c *Config) SaveImageChannel(channel ImageChannel) (PublicImageChannel, err
 	channel.Name = strings.TrimSpace(channel.Name)
 	channel.BaseURL = strings.TrimRight(strings.TrimSpace(channel.BaseURL), "/")
 	channel.Model = strings.TrimSpace(channel.Model)
+	channel.Models = normalizeImageChannelModels(channel.Models, channel.Model)
 	channel.APIKey = strings.TrimSpace(channel.APIKey)
-	if channel.ID == "" || channel.Name == "" || channel.BaseURL == "" || channel.Model == "" {
-		return PublicImageChannel{}, errors.New("渠道编号、名称、地址和模型均为必填项")
+	if channel.ID == "" || channel.Name == "" || channel.BaseURL == "" || len(channel.Models) == 0 {
+		return PublicImageChannel{}, errors.New("渠道编号、名称、地址和至少一个模型均为必填项")
 	}
-	if len(channel.Name) > 64 || len(channel.Model) > 128 || len(channel.APIKey) > 4096 || strings.ContainsAny(channel.APIKey, "\r\n") {
+	channel.Model = channel.Models[0]
+	if len(channel.Name) > 64 || len(channel.APIKey) > 4096 || strings.ContainsAny(channel.APIKey, "\r\n") {
 		return PublicImageChannel{}, errors.New("渠道字段长度或格式不正确")
+	}
+	for _, model := range channel.Models {
+		if len(model) > 128 {
+			return PublicImageChannel{}, errors.New("渠道模型名称长度不正确")
+		}
 	}
 	endpoint, err := url.Parse(channel.BaseURL)
 	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
@@ -382,7 +410,25 @@ func (c *Config) SaveImageChannel(channel ImageChannel) (PublicImageChannel, err
 	if err := c.persistImageChannelsLocked(channels); err != nil {
 		return PublicImageChannel{}, err
 	}
-	return PublicImageChannel{ID: channel.ID, Name: channel.Name, BaseURL: channel.BaseURL, Model: channel.Model, Enabled: channel.Enabled, Concurrency: channel.Concurrency, HasAPIKey: true}, nil
+	models := imageChannelModels(channel)
+	return PublicImageChannel{ID: channel.ID, Name: channel.Name, BaseURL: channel.BaseURL, Model: models[0], Models: models, Enabled: channel.Enabled, Concurrency: channel.Concurrency, HasAPIKey: true}, nil
+}
+
+func normalizeImageChannelModels(models []string, legacy string) []string {
+	seen := map[string]bool{}
+	result := make([]string, 0, len(models)+1)
+	for _, raw := range append(append([]string(nil), models...), legacy) {
+		model := strings.TrimSpace(raw)
+		if model != "" && !seen[model] {
+			seen[model] = true
+			result = append(result, model)
+		}
+	}
+	return result
+}
+
+func imageChannelModels(channel ImageChannel) []string {
+	return normalizeImageChannelModels(channel.Models, channel.Model)
 }
 
 func (c *Config) DeleteImageChannel(id string) error {

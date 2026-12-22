@@ -58,6 +58,7 @@ type ImageRequest struct {
 	Images         [][]byte
 	ImageNames     []string
 	ImageMIMEs     []string
+	ImageURLs      []string
 	Masks          [][]byte
 	MaskNames      []string
 	MaskMIMEs      []string
@@ -67,6 +68,11 @@ type ImageResult struct {
 	URL           string
 	RevisedPrompt string
 }
+
+// MaxImageBatchCount is the maximum number of independent image requests
+// accepted for one batch. Each output still uses its own channel slot.
+const MaxImageBatchCount = 8
+
 type ImageError struct {
 	Err            error
 	Status         int
@@ -500,13 +506,13 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	if request.Model == "" || request.Model == "auto" {
 		request.Model = s.config.ImageModelName
 	}
-	if !s.IsImageModel(request.Model) {
+	if !s.IsImageModel(request.Model) && !(s.config.UseImageChannelMode() && callLog.identity.Role == "admin" && s.isImageChannelModel(request.Model)) {
 		err := newImageError(fmt.Errorf("unsupported image model, supported models: %s", s.config.ImageModelName))
 		callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
 		return nil, err
 	}
-	if request.Count < 1 || request.Count > 4 {
-		err := errors.New("n must be between 1 and 4")
+	if request.Count < 1 || request.Count > MaxImageBatchCount {
+		err := fmt.Errorf("n must be between 1 and %d", MaxImageBatchCount)
 		callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
 		return nil, err
 	}
@@ -592,6 +598,17 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	}
 	callLog.Save("调用完成", "success", map[string]any{"urls": urls})
 	return results, nil
+}
+
+func (s *AIService) isImageChannelModel(model string) bool {
+	for _, channel := range s.config.ActiveImageChannels() {
+		for _, item := range append(append([]string(nil), channel.Models...), channel.Model) {
+			if item == model {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *AIService) IsImageModel(model string) bool { return model == s.config.ImageModelName }

@@ -17,6 +17,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -100,6 +101,9 @@ func (d *imageChannelDispatcher) release(id string) {
 }
 
 func (s *AIService) imagesViaChannels(ctx context.Context, request ImageRequest, callLog *CallLog, channels []config.ImageChannel) ([]ImageResult, error) {
+	if matching := imageChannelsForModel(channels, request.Model); len(matching) > 0 {
+		channels = matching
+	}
 	results := make([]ImageResult, request.Count)
 	errs := make(chan error, request.Count)
 	var wait sync.WaitGroup
@@ -132,6 +136,20 @@ func (s *AIService) imagesViaChannels(ctx context.Context, request ImageRequest,
 	return results, nil
 }
 
+func imageChannelsForModel(channels []config.ImageChannel, model string) []config.ImageChannel {
+	result := make([]config.ImageChannel, 0, len(channels))
+	for _, channel := range channels {
+		models := append(append([]string(nil), channel.Models...), channel.Model)
+		for _, item := range models {
+			if strings.TrimSpace(item) == model {
+				result = append(result, channel)
+				break
+			}
+		}
+	}
+	return result
+}
+
 func (s *AIService) generateImageViaChannels(ctx context.Context, request ImageRequest, callLog *CallLog, index int, channels []config.ImageChannel) (ImageResult, error) {
 	excluded := make(map[string]bool, len(channels))
 	var lastErr error
@@ -145,7 +163,9 @@ func (s *AIService) generateImageViaChannels(ctx context.Context, request ImageR
 		}
 		excluded[channel.ID] = true
 		callLog.Add("分配图片中转渠道", map[string]any{"position": index, "channel": channel.Name})
-		data, revisedPrompt, retryable, err := s.requestImageChannel(ctx, channel, request)
+		channelRequest := request
+		channelRequest.Model = selectedImageChannelModel(channel, request.Model)
+		data, revisedPrompt, retryable, err := s.requestImageChannel(ctx, channel, channelRequest)
 		release()
 		if err != nil {
 			lastErr = err
@@ -170,17 +190,46 @@ func (s *AIService) generateImageViaChannels(ctx context.Context, request ImageR
 	return ImageResult{}, lastErr
 }
 
+func selectedImageChannelModel(channel config.ImageChannel, requested string) string {
+	models := append([]string(nil), channel.Models...)
+	if len(models) == 0 && channel.Model != "" {
+		models = []string{channel.Model}
+	}
+	for _, model := range models {
+		if model == requested {
+			return model
+		}
+	}
+	if len(models) > 0 {
+		return models[0]
+	}
+	return requested
+}
+
 func (s *AIService) requestImageChannel(ctx context.Context, channel config.ImageChannel, request ImageRequest) ([]byte, string, bool, error) {
-	base, err := url.Parse(channel.BaseURL)
-	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
+	endpointURL, err := imageChannelEndpoint(channel.BaseURL, len(request.Images) > 0)
+	if err != nil {
 		return nil, "", false, errors.New("图片中转渠道地址无效")
 	}
-	endpoint, contentType, body, err := imageChannelRequestBody(channel, request)
+	asyncEndpoint := isAsyncImageChannelEndpoint(endpointURL)
+	if asyncEndpoint && len(request.Images) > 0 && len(request.ImageURLs) == 0 {
+		if s.images == nil {
+			return nil, "", false, errors.New("图片中转编辑无法保存参考图")
+		}
+		request.ImageURLs = make([]string, 0, len(request.Images))
+		for index, data := range request.Images {
+			stored, saveErr := s.images.Save(ctx, data, request.BaseURL, imageValue(request.ImageNames, index, "reference.png"))
+			if saveErr != nil {
+				return nil, "", false, saveErr
+			}
+			request.ImageURLs = append(request.ImageURLs, stored.URL)
+		}
+	}
+	_, contentType, body, err := imageChannelRequestBody(channel, request, asyncEndpoint)
 	if err != nil {
 		return nil, "", false, err
 	}
-	endpoint = strings.TrimRight(channel.BaseURL, "/") + endpoint
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, body)
 	if err != nil {
 		return nil, "", false, errors.New("图片中转请求地址无效")
 	}
@@ -209,12 +258,33 @@ func (s *AIService) requestImageChannel(ctx context.Context, channel config.Imag
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		retryable := response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError
 		status := response.StatusCode
-		if len(request.Images) > 0 && (status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented) {
+		requestPath := ""
+		if parsed, parseErr := url.Parse(endpointURL); parseErr == nil && parsed.Path != "" {
+			requestPath = parsed.Path
+		}
+		if requestPath == "" {
+			requestPath = "/images/generations"
+			if len(request.Images) > 0 {
+				requestPath = "/images/edits"
+			}
+		}
+		if status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented {
+			operationPath := "/images/generations"
+			code := "image_channel_generation_unsupported"
+			if len(request.Images) > 0 {
+				operationPath = "/images/edits"
+				code = "image_channel_edit_unsupported"
+			}
+			allow := strings.TrimSpace(response.Header.Get("Allow"))
+			message := fmt.Sprintf("图片中转渠道未提供 %s 接口（POST %s，HTTP %d）", operationPath, requestPath, status)
+			if allow != "" {
+				message += fmt.Sprintf("，上游允许的方法：%s", allow)
+			}
 			return nil, "", true, &ImageError{
-				Err:    fmt.Errorf("图片中转渠道未提供 /images/edits 编辑接口（HTTP %d）", status),
+				Err:    errors.New(message),
 				Status: http.StatusBadGateway,
 				Type:   "upstream_error",
-				Code:   "image_channel_edit_unsupported",
+				Code:   code,
 			}
 		}
 		errorType, code := "upstream_error", "image_channel_upstream_error"
@@ -232,13 +302,27 @@ func (s *AIService) requestImageChannel(ctx context.Context, channel config.Imag
 	if err != nil || len(responseBody) > maxImageChannelResponseBytes {
 		return nil, "", true, errors.New("图片中转渠道响应读取失败")
 	}
+	if asyncEndpoint {
+		return s.waitAsyncImageChannel(ctx, client, endpointURL, channel.APIKey, responseBody)
+	}
+	return decodeImageChannelResponse(ctx, client, responseBody, request.BaseURL)
+}
+
+func decodeImageChannelResponse(ctx context.Context, client *http.Client, responseBody []byte, _ string) ([]byte, string, bool, error) {
 	var result struct {
 		Data []struct {
+			URL           string `json:"url"`
 			B64JSON       string `json:"b64_json"`
 			RevisedPrompt string `json:"revised_prompt"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(responseBody, &result); err != nil || len(result.Data) == 0 || result.Data[0].B64JSON == "" {
+	if err := json.Unmarshal(responseBody, &result); err != nil || len(result.Data) == 0 {
+		return nil, "", true, errors.New("图片中转渠道未返回 b64_json 图片数据")
+	}
+	if result.Data[0].URL != "" {
+		return downloadImageChannelURL(ctx, client, result.Data[0].URL, "", result.Data[0].RevisedPrompt)
+	}
+	if result.Data[0].B64JSON == "" {
 		return nil, "", true, errors.New("图片中转渠道未返回 b64_json 图片数据")
 	}
 	encoded, err := base64.StdEncoding.DecodeString(result.Data[0].B64JSON)
@@ -252,11 +336,362 @@ func (s *AIService) requestImageChannel(ctx context.Context, channel config.Imag
 	return imageData, result.Data[0].RevisedPrompt, false, nil
 }
 
+func downloadImageChannelURL(ctx context.Context, client *http.Client, rawURL, apiKey, revisedPrompt string) ([]byte, string, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", true, errors.New("图片中转渠道结果地址无效")
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return nil, "", true, errors.New("图片中转渠道结果下载失败")
+	}
+	data, readErr := io.ReadAll(io.LimitReader(response.Body, maxImageChannelResponseBytes+1))
+	response.Body.Close()
+	if readErr != nil || len(data) > maxImageChannelResponseBytes || response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, "", true, errors.New("图片中转渠道结果下载失败")
+	}
+	imageData, err := normalizeImageChannelImage(data)
+	if err != nil {
+		return nil, "", true, err
+	}
+	return imageData, revisedPrompt, false, nil
+}
+
+type asyncImageItem struct {
+	ID            string `json:"id"`
+	URL           string `json:"url"`
+	B64JSON       string `json:"b64_json"`
+	RevisedPrompt string `json:"revised_prompt"`
+}
+
+type asyncImageTask struct {
+	ID            string           `json:"id"`
+	TaskID        string           `json:"task_id"`
+	Status        string           `json:"status"`
+	Error         string           `json:"error"`
+	URL           string           `json:"url"`
+	B64JSON       string           `json:"b64_json"`
+	RevisedPrompt string           `json:"revised_prompt"`
+	Data          []asyncImageItem `json:"data"`
+}
+
+func (s *AIService) waitAsyncImageChannel(ctx context.Context, client *http.Client, endpointURL, apiKey string, responseBody []byte) ([]byte, string, bool, error) {
+	var queued struct {
+		ID            string           `json:"id"`
+		TaskID        string           `json:"task_id"`
+		Status        string           `json:"status"`
+		Error         string           `json:"error"`
+		URL           string           `json:"url"`
+		B64JSON       string           `json:"b64_json"`
+		RevisedPrompt string           `json:"revised_prompt"`
+		Data          []asyncImageItem `json:"data"`
+		Items         []asyncImageTask `json:"items"`
+	}
+	if err := json.Unmarshal(responseBody, &queued); err != nil {
+		return nil, "", true, errors.New("图片中转异步接口未返回任务 ID")
+	}
+	queuedID := queued.ID
+	if queuedID == "" {
+		queuedID = queued.TaskID
+	}
+	if queuedID == "" && len(queued.Items) > 0 {
+		queuedID = queued.Items[0].ID
+	}
+	if queuedID == "" && len(queued.Data) > 0 {
+		queuedID = queued.Data[0].ID
+	}
+	if data, prompt, done, err := decodeAsyncImageData(ctx, client, apiKey, append(queued.Data, asyncImageItem{URL: queued.URL, B64JSON: queued.B64JSON, RevisedPrompt: queued.RevisedPrompt})); done || err != nil {
+		return data, prompt, err != nil, err
+	}
+	if queuedID == "" {
+		return nil, "", true, errors.New("图片中转异步接口未返回任务 ID")
+	}
+	parsed, err := url.Parse(endpointURL)
+	if err != nil {
+		return nil, "", false, errors.New("图片中转异步查询地址无效")
+	}
+	pathValue := strings.TrimRight(parsed.Path, "/")
+	for _, suffix := range []string{"/generations", "/edits"} {
+		if strings.HasSuffix(pathValue, suffix) {
+			pathValue = strings.TrimSuffix(pathValue, suffix)
+			break
+		}
+	}
+	parsed.Path = pathValue
+	parsed.RawQuery = url.Values{"ids": {queuedID}}.Encode()
+	pollURL := parsed.String()
+	timeoutSeconds := s.config.Image.PollTimeoutSeconds
+	if timeoutSeconds <= 0 {
+		timeoutSeconds = 300
+	}
+	pollCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
+	defer cancel()
+	interval := s.config.Image.PollIntervalSeconds
+	if interval <= 0 {
+		interval = 2
+	}
+	for {
+		select {
+		case <-pollCtx.Done():
+			if ctx.Err() != nil {
+				return nil, "", false, ctx.Err()
+			}
+			return nil, "", true, errors.New("图片中转异步任务查询超时")
+		case <-time.After(time.Duration(interval * float64(time.Second))):
+		}
+		req, err := http.NewRequestWithContext(pollCtx, http.MethodGet, pollURL, nil)
+		if err != nil {
+			return nil, "", true, errors.New("图片中转异步查询请求无效")
+		}
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Accept", "application/json")
+		response, err := client.Do(req)
+		if err != nil {
+			return nil, "", true, errors.New("图片中转异步查询失败")
+		}
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, maxImageChannelResponseBytes+1))
+		response.Body.Close()
+		if readErr != nil || len(body) > maxImageChannelResponseBytes {
+			return nil, "", true, errors.New("图片中转异步查询响应读取失败")
+		}
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			return nil, "", response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests, fmt.Errorf("图片中转异步查询返回 HTTP %d", response.StatusCode)
+		}
+		var result struct {
+			ID      string           `json:"id"`
+			Status  string           `json:"status"`
+			Error   string           `json:"error"`
+			URL     string           `json:"url"`
+			B64JSON string           `json:"b64_json"`
+			Data    json.RawMessage  `json:"data"`
+			Items   []asyncImageTask `json:"items"`
+		}
+		if err := json.Unmarshal(body, &result); err != nil {
+			return nil, "", true, errors.New("图片中转异步查询返回格式无效")
+		}
+		if len(result.Items) == 0 && len(result.Data) > 0 {
+			var tasks []asyncImageTask
+			if json.Unmarshal(result.Data, &tasks) == nil && len(tasks) > 0 && (tasks[0].Status != "" || tasks[0].Error != "" || len(tasks[0].Data) > 0) {
+				result.Items = tasks
+			} else {
+				var images []asyncImageItem
+				if json.Unmarshal(result.Data, &images) == nil {
+					if data, prompt, done, decodeErr := decodeAsyncImageData(ctx, client, apiKey, append(images, asyncImageItem{URL: result.URL, B64JSON: result.B64JSON})); done || decodeErr != nil {
+						return data, prompt, decodeErr != nil, decodeErr
+					}
+				}
+			}
+		}
+		if len(result.Items) == 0 {
+			if result.URL != "" || result.B64JSON != "" {
+				if data, prompt, done, decodeErr := decodeAsyncImageData(ctx, client, apiKey, []asyncImageItem{{URL: result.URL, B64JSON: result.B64JSON}}); done || decodeErr != nil {
+					return data, prompt, decodeErr != nil, decodeErr
+				}
+			}
+			if result.ID == "" {
+				return nil, "", true, errors.New("图片中转异步查询返回格式无效")
+			}
+			result.Items = []asyncImageTask{{ID: result.ID, Status: result.Status, Error: result.Error, URL: result.URL, B64JSON: result.B64JSON}}
+		}
+		item := result.Items[0]
+		if item.Status == "error" {
+			message := item.Error
+			if message == "" {
+				message = "图片中转异步任务失败"
+			}
+			return nil, "", false, errors.New(message)
+		}
+		if data, prompt, done, err := decodeAsyncImageData(ctx, client, apiKey, append(item.Data, asyncImageItem{URL: item.URL, B64JSON: item.B64JSON, RevisedPrompt: item.RevisedPrompt})); done || err != nil {
+			return data, prompt, err != nil, err
+		}
+	}
+}
+
+func decodeAsyncImageData(ctx context.Context, client *http.Client, apiKey string, items []asyncImageItem) ([]byte, string, bool, error) {
+	if len(items) == 0 {
+		return nil, "", false, nil
+	}
+	item := items[0]
+	if item.B64JSON != "" {
+		encoded, err := base64.StdEncoding.DecodeString(item.B64JSON)
+		if err != nil {
+			return nil, "", true, errors.New("图片中转渠道返回的图片数据无效")
+		}
+		imageData, err := normalizeImageChannelImage(encoded)
+		if err != nil {
+			return nil, "", true, err
+		}
+		return imageData, item.RevisedPrompt, true, nil
+	}
+	if item.URL == "" {
+		return nil, "", false, nil
+	}
+	data, prompt, _, err := downloadImageChannelURL(ctx, client, item.URL, apiKey, item.RevisedPrompt)
+	return data, prompt, true, err
+}
+
+func isAsyncImageChannelEndpoint(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	pathValue := strings.TrimRight(parsed.Path, "/")
+	return strings.HasSuffix(pathValue, "/image-tasks/generations") || strings.HasSuffix(pathValue, "/image-tasks/edits")
+}
+
+// FetchImageChannelModels retrieves model IDs without returning the API key to
+// the browser. It accepts both a normal /v1 base URL and a complete async image
+// endpoint URL.
+func FetchImageChannelModels(ctx context.Context, raw, apiKey string) ([]string, error) {
+	candidates, err := imageChannelModelEndpoints(raw)
+	if err != nil {
+		return nil, errors.New("图片中转渠道地址无效")
+	}
+	for _, endpoint := range candidates {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(apiKey) != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+		req.Header.Set("Accept", "application/json")
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+		response.Body.Close()
+		if readErr != nil || response.StatusCode < 200 || response.StatusCode >= 300 {
+			continue
+		}
+		models := decodeImageChannelModels(body)
+		if len(models) > 0 {
+			return models, nil
+		}
+	}
+	return nil, errors.New("图片中转渠道未提供可读取的模型列表接口")
+}
+
+func imageChannelModelEndpoints(raw string) ([]string, error) {
+	value := strings.TrimRight(strings.TrimSpace(raw), "/")
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, errors.New("invalid image channel URL")
+	}
+	pathValue := strings.TrimRight(parsed.Path, "/")
+	for _, suffix := range []string{"/images/generations", "/images/edits", "/image-tasks/generations", "/image-tasks/edits", "/generations", "/edits"} {
+		if strings.HasSuffix(pathValue, suffix) {
+			value = strings.TrimSuffix(value, suffix)
+			pathValue = strings.TrimRight(strings.TrimSuffix(pathValue, suffix), "/")
+			break
+		}
+	}
+	base := strings.TrimRight(value, "/")
+	origin := parsed.Scheme + "://" + parsed.Host
+	items := []string{base + "/models"}
+	if !strings.HasSuffix(base, "/v1") {
+		items = append(items, base+"/v1/models")
+	}
+	items = append(items, origin+"/v1/models", origin+"/models")
+	seen := map[string]bool{}
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		if !seen[item] {
+			seen[item] = true
+			result = append(result, item)
+		}
+	}
+	return result, nil
+}
+
+func decodeImageChannelModels(body []byte) []string {
+	var envelope struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Models []struct {
+			ID string `json:"id"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(body, &envelope) == nil {
+		seen := map[string]bool{}
+		items := make([]string, 0, len(envelope.Data)+len(envelope.Models))
+		for _, item := range append(envelope.Data, envelope.Models...) {
+			id := strings.TrimSpace(item.ID)
+			if id != "" && !seen[id] {
+				seen[id] = true
+				items = append(items, id)
+			}
+		}
+		if len(items) > 0 {
+			sort.Strings(items)
+			return items
+		}
+	}
+	var values []string
+	if json.Unmarshal(body, &values) == nil {
+		seen := map[string]bool{}
+		items := make([]string, 0, len(values))
+		for _, value := range values {
+			value = strings.TrimSpace(value)
+			if value != "" && !seen[value] {
+				seen[value] = true
+				items = append(items, value)
+			}
+		}
+		sort.Strings(items)
+		return items
+	}
+	return nil
+}
+
+// imageChannelEndpoint accepts an OpenAI-compatible base URL and complete
+// generation/edit endpoint URLs. Some proxies expose the same JSON contract
+// under a custom route such as /api/image-tasks/generations, so a complete
+// endpoint is preserved and its sibling edit route is derived when needed.
+func imageChannelEndpoint(raw string, edit bool) (string, error) {
+	value := strings.TrimRight(strings.TrimSpace(raw), "/")
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("invalid image channel URL")
+	}
+	pathValue := strings.TrimRight(parsed.Path, "/")
+	for _, pair := range [][2]string{{"/images/generations", "/images/edits"}, {"/generations", "/edits"}} {
+		for _, current := range pair {
+			if !strings.HasSuffix(pathValue, current) {
+				continue
+			}
+			target := pair[0]
+			if edit {
+				target = pair[1]
+			}
+			return strings.TrimSuffix(value, current) + target, nil
+		}
+	}
+	if strings.HasSuffix(pathValue, "/image-tasks") {
+		if edit {
+			return value + "/edits", nil
+		}
+		return value + "/generations", nil
+	}
+	if edit {
+		return value + "/images/edits", nil
+	}
+	return value + "/images/generations", nil
+}
+
 // imageChannelRequestBody keeps each generated or edited output in a separate
 // request so both operations share the channel's concurrency limit.
-func imageChannelRequestBody(channel config.ImageChannel, request ImageRequest) (string, string, *bytes.Buffer, error) {
+func imageChannelRequestBody(channel config.ImageChannel, request ImageRequest, asyncEndpoint bool) (string, string, *bytes.Buffer, error) {
 	if len(request.Images) == 0 {
-		payload := map[string]any{"model": channel.Model, "prompt": request.Prompt, "n": 1}
+		payload := map[string]any{"model": selectedImageChannelModel(channel, request.Model), "prompt": request.Prompt}
+		if !asyncEndpoint {
+			payload["n"] = 1
+		}
 		if request.Size != "" {
 			payload["size"] = request.Size
 		}
@@ -269,12 +704,40 @@ func imageChannelRequestBody(channel config.ImageChannel, request ImageRequest) 
 		}
 		return "/images/generations", "application/json", bytes.NewBuffer(data), nil
 	}
+	if asyncEndpoint {
+		if len(request.Masks) > 0 {
+			return "", "", nil, &ImageError{Err: errors.New("图片中转异步编辑接口暂不支持 mask"), Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "invalid_image_mask"}
+		}
+		images := make([]string, 0, len(request.Images))
+		for index, data := range request.Images {
+			if len(data) == 0 {
+				return "", "", nil, &ImageError{Err: errors.New("参考图内容为空"), Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "invalid_image"}
+			}
+			if len(request.ImageURLs) > index && request.ImageURLs[index] != "" {
+				images = append(images, request.ImageURLs[index])
+			} else {
+				images = append(images, "data:"+imageMIME(request.ImageMIMEs, index, data)+";base64,"+base64.StdEncoding.EncodeToString(data))
+			}
+		}
+		payload := map[string]any{"model": selectedImageChannelModel(channel, request.Model), "prompt": request.Prompt, "images": images}
+		if request.Size != "" {
+			payload["size"] = request.Size
+		}
+		if request.Quality != "" {
+			payload["quality"] = request.Quality
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return "", "", nil, errors.New("图片中转编辑请求无法编码")
+		}
+		return "/images/edits", "application/json", bytes.NewBuffer(encoded), nil
+	}
 	if len(request.Masks) > 1 {
 		return "", "", nil, &ImageError{Err: errors.New("图片中转编辑仅支持一张蒙版，应用于第一张参考图"), Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "invalid_image_mask"}
 	}
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
-	fields := [][2]string{{"model", channel.Model}, {"prompt", request.Prompt}, {"n", "1"}}
+	fields := [][2]string{{"model", selectedImageChannelModel(channel, request.Model)}, {"prompt", request.Prompt}, {"n", "1"}}
 	if request.Size != "" {
 		fields = append(fields, [2]string{"size", request.Size})
 	}
@@ -306,6 +769,13 @@ func imageChannelRequestBody(channel config.ImageChannel, request ImageRequest) 
 		return "", "", nil, errors.New("图片中转编辑请求无法编码")
 	}
 	return "/images/edits", writer.FormDataContentType(), body, nil
+}
+
+func imageMIME(mimes []string, index int, data []byte) string {
+	if index >= 0 && index < len(mimes) && strings.TrimSpace(mimes[index]) != "" {
+		return strings.TrimSpace(mimes[index])
+	}
+	return http.DetectContentType(data)
 }
 
 func writeImageChannelFile(writer *multipart.Writer, field, filename string, data []byte) error {
