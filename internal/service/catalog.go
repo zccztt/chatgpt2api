@@ -33,10 +33,8 @@ func (s *CatalogService) List(ctx context.Context, refresh bool) ([]string, erro
 		return nil, err
 	}
 	types := make([]string, 0, len(counts))
-	total := int64(0)
-	for accountType, count := range counts {
+	for accountType := range counts {
 		types = append(types, accountType)
-		total += count
 	}
 	sort.Strings(types)
 	parts := make([]string, 0, len(types))
@@ -72,7 +70,7 @@ func (s *CatalogService) List(ctx context.Context, refresh bool) ([]string, erro
 			union[model] = true
 		}
 	}
-	if total > 0 {
+	if s.config.ImageModelName != "" {
 		union[s.config.ImageModelName] = true
 	}
 	result := make([]string, 0, len(union))

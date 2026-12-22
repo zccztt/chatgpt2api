@@ -501,17 +501,14 @@
                     <ui-select variant="ghost" icon="openai" aria-label="模型" x-model="model">
                       <template x-for="item in imageModels" :key="item"><option :value="item" x-text="item"></option></template>
                     </ui-select>
+                     <div class="tabs tabs-box tabs-sm" role="tablist" aria-label="批量数量">
+                       <template x-for="count in 8" :key="count">
+                         <button type="button" role="tab" class="tab" :class="{ 'tab-active': settings.count === count }" :aria-label="`批量生成 ${count} 张`" x-text="`${count}张`" @click="settings.count = count"></button>
+                       </template>
+                     </div>
                     <div class="chat-pop-wrap" x-data="{ open: false }" @click.outside="open = false" @keydown.escape="open = false">
                       <button type="button" class="btn btn-ghost btn-xs" :aria-expanded="open" @click="open = !open"><ui-icon name="sliders-horizontal" class="icon-sm"></ui-icon><span x-text="settingsLabel"></span></button>
                       <div class="chat-pop vstack" x-show="open" x-cloak x-transition.opacity>
-                        <div class="chat-pop-row">
-                          <span class="field-label">数量</span>
-                          <div class="tabs tabs-box tabs-sm" role="tablist">
-                            <template x-for="count in 8" :key="count">
-                              <button type="button" role="tab" class="tab" :class="{ 'tab-active': settings.count === count }" x-text="count" @click="settings.count = count"></button>
-                            </template>
-                          </div>
-                        </div>
                         <div class="vstack vstack-sm">
                           <span class="field-label">宽高比</span>
                           <div class="chat-options">

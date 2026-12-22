@@ -901,6 +901,8 @@ Alpine.data("chat", () => {
         const ids = [...new Set(result.data.map((item) => item.id))];
         this.models = [...new Set(["auto", ...result.data.filter((item) => item.type !== "image").map((item) => item.id)])];
         this.imageModels = result.data.filter((item) => item.type === "image").map((item) => item.id);
+        if (!this.imageModels.length && ids.includes("gpt-image-2.6")) this.imageModels = ["gpt-image-2.6"];
+        if (this.type === "image" && (!this.model || this.model === "auto" || !this.imageModels.includes(this.model))) this.model = this.imageModels[0] || "auto";
       }).catch((error) => this.error = error.message);
       api("/api/conversations").then((result) => this.list = result).catch((error) => this.error = error.message);
       this.loadQuota();
@@ -994,7 +996,7 @@ Alpine.data("chat", () => {
 
     setType(type) {
       this.type = type;
-      this.model = type === "image" ? this.imageModels[0] : "auto";
+      this.model = type === "image" ? (this.imageModels[0] || this.model || "auto") : "auto";
       this.webSearch = false;
       this.error = "";
       if (this.mode === "voice") this.images = [];
@@ -1074,6 +1076,9 @@ Alpine.data("chat", () => {
 
     /** 有当前记录就一直追加一轮，只有用户点「新建」后（无当前记录）的第一次提交才创建记录；turn 只含本轮用户消息，不带上下文。 */
     async begin(type, model, title, content, extra) {
+      type = type || this.mode || "chat";
+      model = model || (type === "image" ? this.imageModels[0] : "auto") || "auto";
+      title = title || "新建记录";
       const turn = [{ role: "user", content }];
       if (this.active) {
         const messages = [...this.active.messages, ...turn];
@@ -1313,6 +1318,8 @@ Alpine.data("chat", () => {
     },
 
     async runImageTurn(prompt, model, settings, refs) {
+      model = model || this.imageModels[0] || "auto";
+      this.model = model;
       const turn = { prompt, model, settings: { ...settings }, references: refs.map(({ id, name, url }) => ({ id, name, url })) };
       const extra = { image_settings: turn.settings };
       let busyId = this.active ? this.activeId : null;
@@ -3070,7 +3077,9 @@ Alpine.data("settings", () => ({
   },
 
   isDirty(tab) {
-    return SETTING_TABS.find((item) => item.key === tab).fields.some((key) => JSON.stringify(this.config[key]) !== JSON.stringify(this.saved[key]));
+    const setting = SETTING_TABS.find((item) => item.key === tab);
+    if (!setting || !this.config || !this.saved) return false;
+    return setting.fields.some((key) => JSON.stringify(this.config[key]) !== JSON.stringify(this.saved[key]));
   },
 
   get dirty() {
@@ -3078,11 +3087,13 @@ Alpine.data("settings", () => ({
   },
 
   undo() {
+    if (!this.saved) return;
     this.config = JSON.parse(JSON.stringify(this.saved));
     this.results = {};
   },
 
   async save() {
+    if (!this.config || !this.saved) return;
     const fields = SETTING_TABS.filter((item) => this.isDirty(item.key)).flatMap((item) => item.fields);
     if (!fields.length) return;
     const { config } = await api("/api/settings", { method: "POST", body: Object.fromEntries(fields.map((key) => [key, this.config[key]])) });
