@@ -1593,7 +1593,7 @@
                 <div class="vstack vstack-sm">
                   <div role="alert" class="alert alert-soft alert-info">
                     <ui-icon name="info" class="icon-sm"></ui-icon>
-                    <span>填写 OpenAI Images 兼容的 Base URL（通常以 /v1 结尾），也支持填写完整的异步接口地址，例如 /api/image-tasks/generations。模型会从渠道自动读取并支持多选，API Key 必填。异步接口会自动轮询 /api/image-tasks 获取结果。</span>
+                    <span>填写兼容的 Base URL（通常以 /v1 结尾）或域名；标准图片接口返回 404 或 405 时，会尝试 /api/image-tasks/generations 或 /api/image-tasks/edits。也可填写完整异步接口地址。模型会从渠道自动读取并支持多选，API Key 必填，异步任务会自动轮询 /api/image-tasks。</span>
                   </div>
                   <div class="row row-end">
                     <button type="button" class="btn btn-sm btn-primary" @click="openImageChannel()"><ui-icon name="plus" class="icon-sm"></ui-icon>添加渠道</button>
