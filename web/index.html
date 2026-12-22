@@ -1588,12 +1588,8 @@
                   <label class="input input-sm"><input type="number" x-model.number="config[item.key]"><span class="text-subtle" x-text="item.unit"></span></label>
                 </div>
               </template>
-              <div class="setting-row">
-                <div class="setting-text"><div class="setting-name">管理员图片中转模式</div><p class="setting-desc">管理员的文生图、参考图编辑和图生图共用下方渠道并发额度。普通 API Key 继续按原有计划和线路走账号池。</p></div>
-                <div class="tabs tabs-box tabs-sm segmented"><template x-for="[value, label] in onOff"><button type="button" class="tab" :class="{ 'tab-active': config.image_channel_mode === value }" :disabled="value && !imageChannels.some((item) => item.enabled && item.has_api_key)" @click="config.image_channel_mode = value" x-text="label"></button></template></div>
-              </div>
               <div class="setting-row setting-row-block">
-                <div class="setting-text"><div class="setting-name">中转渠道</div><p class="setting-desc">每张图单独请求，渠道繁忙时排队；429 或 5xx 会尝试其他可用渠道。</p></div>
+                <div class="setting-text"><div class="setting-name">号池中转渠道</div><p class="setting-desc">渠道按模型加入生图分配，并发满时继续使用原账号池。参考图编辑和图生图也支持中转。</p></div>
                 <div class="vstack vstack-sm">
                   <div role="alert" class="alert alert-soft alert-info">
                     <ui-icon name="info" class="icon-sm"></ui-icon>

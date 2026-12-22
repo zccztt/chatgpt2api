@@ -506,11 +506,6 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	if request.Model == "" || request.Model == "auto" {
 		request.Model = s.config.ImageModelName
 	}
-	if !s.IsImageModel(request.Model) && !(s.config.UseImageChannelMode() && callLog.identity.Role == "admin" && s.isImageChannelModel(request.Model)) {
-		err := newImageError(fmt.Errorf("unsupported image model, supported models: %s", s.config.ImageModelName))
-		callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
-		return nil, err
-	}
 	if request.Count < 1 || request.Count > MaxImageBatchCount {
 		err := fmt.Errorf("n must be between 1 and %d", MaxImageBatchCount)
 		callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
@@ -519,16 +514,27 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	if s.config.BaseURL != "" {
 		request.BaseURL = s.config.BaseURL
 	}
-	if s.config.UseImageChannelMode() && callLog.identity.Role == "admin" {
-		channels := s.config.ActiveImageChannels()
-		if len(channels) == 0 {
-			err := newImageError(errors.New("已启用中转渠道模式，但没有可用的生图渠道"))
-			callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
-			return nil, err
+	isAccountPoolModel := s.IsImageModel(request.Model)
+	channels := []config.ImageChannel(nil)
+	if callLog.identity.Role == "admin" {
+		channels = imageChannelsForModel(s.config.ActiveImageChannels(), request.Model)
+	}
+	if !isAccountPoolModel && len(channels) == 0 {
+		err := newImageError(fmt.Errorf("unsupported image model, supported models: %s", s.config.ImageModelName))
+		callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
+		return nil, err
+	}
+	request.Images = applyMasks(request.Images, request.Masks)
+	if len(channels) > 0 {
+		if isAccountPoolModel {
+			return s.imagesViaAccountPoolAndChannels(ctx, request, callLog, channels)
 		}
 		return s.imagesViaChannels(ctx, request, callLog, channels)
 	}
-	request.Images = applyMasks(request.Images, request.Masks)
+	return s.imagesViaAccountPool(ctx, request, callLog)
+}
+
+func (s *AIService) imagesViaAccountPool(ctx context.Context, request ImageRequest, callLog *CallLog) ([]ImageResult, error) {
 	results := make([]ImageResult, request.Count)
 	errs := make(chan error, request.Count)
 	var wait sync.WaitGroup
@@ -536,53 +542,103 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 		wait.Add(1)
 		go func(index int) {
 			defer wait.Done()
-			excludedIDs := []int64{}
-			excludedSet := map[int64]bool{}
-			accountSwitches := 0
-			transientAttempts := 0
-			maxAccountSwitches := max(10, s.config.Image.AccountRetries+1)
-			var lastLimitErr *ImageError
-			for {
-				result, accountID, accountSwitched, retryable, err := s.generateImage(ctx, request, callLog, index, excludedIDs)
-				if err == nil {
-					results[index] = result
-					return
-				}
-				if accountID > 0 && !excludedSet[accountID] {
-					excludedSet[accountID] = true
-					excludedIDs = append(excludedIDs, accountID)
-				}
-				var ie *ImageError
-				if errors.As(err, &ie) && ie.Status == http.StatusTooManyRequests {
-					lastLimitErr = ie
-				}
-				if !retryable || ctx.Err() != nil {
-					if ie != nil && ie.Code == "insufficient_quota" && ie.RetryAfter == 0 && lastLimitErr != nil && lastLimitErr.RetryAfter > 0 {
-						ie.RetryAfter = lastLimitErr.RetryAfter
-					}
-					errs <- err
-					return
-				}
-				if accountSwitched {
-					accountSwitches++
-					if accountSwitches >= maxAccountSwitches {
-						errs <- err
-						return
-					}
-					callLog.Add("账号限流切换其他账号重试", map[string]any{"position": index, "switch": accountSwitches, "error": err.Error()})
-					continue
-				}
-				if transientAttempts >= s.config.Image.AccountRetries {
-					errs <- err
-					return
-				}
-				transientAttempts++
-				callLog.Add("更换账号重试", map[string]any{"position": index, "attempt": transientAttempts, "error": err.Error()})
+			result, err := s.generateImageFromAccountPool(ctx, request, callLog, index)
+			if err != nil {
+				errs <- err
+				return
 			}
+			results[index] = result
 		}(index)
 	}
 	wait.Wait()
 	close(errs)
+	return finishImageBatch(callLog, results, errs)
+}
+
+func (s *AIService) imagesViaAccountPoolAndChannels(ctx context.Context, request ImageRequest, callLog *CallLog, channels []config.ImageChannel) ([]ImageResult, error) {
+	results := make([]ImageResult, request.Count)
+	errs := make(chan error, request.Count)
+	var wait sync.WaitGroup
+	for index := range request.Count {
+		wait.Add(1)
+		go func(index int) {
+			defer wait.Done()
+			result, channelAttempted, channelErr := s.generateImageViaAvailableChannels(ctx, request, callLog, index, channels)
+			if channelErr == nil && channelAttempted {
+				results[index] = result
+				return
+			}
+			accountResult, accountErr := s.generateImageFromAccountPool(ctx, request, callLog, index)
+			if accountErr == nil {
+				results[index] = accountResult
+				return
+			}
+			if !channelAttempted {
+				channelResult, waitErr := s.generateImageViaChannels(ctx, request, callLog, index, channels)
+				if waitErr == nil {
+					results[index] = channelResult
+					return
+				}
+				channelErr = waitErr
+			}
+			if channelErr != nil {
+				errs <- channelErr
+				return
+			}
+			errs <- accountErr
+		}(index)
+	}
+	wait.Wait()
+	close(errs)
+	return finishImageBatch(callLog, results, errs)
+}
+
+func (s *AIService) generateImageFromAccountPool(ctx context.Context, request ImageRequest, callLog *CallLog, index int) (ImageResult, error) {
+	if s.accounts == nil {
+		return ImageResult{}, newImageError(errors.New("账号池未配置可用的生图账号"))
+	}
+	excludedIDs := []int64{}
+	excludedSet := map[int64]bool{}
+	accountSwitches := 0
+	transientAttempts := 0
+	maxAccountSwitches := max(10, s.config.Image.AccountRetries+1)
+	var lastLimitErr *ImageError
+	for {
+		result, accountID, accountSwitched, retryable, err := s.generateImage(ctx, request, callLog, index, excludedIDs)
+		if err == nil {
+			return result, nil
+		}
+		if accountID > 0 && !excludedSet[accountID] {
+			excludedSet[accountID] = true
+			excludedIDs = append(excludedIDs, accountID)
+		}
+		var imageErr *ImageError
+		if errors.As(err, &imageErr) && imageErr.Status == http.StatusTooManyRequests {
+			lastLimitErr = imageErr
+		}
+		if !retryable || ctx.Err() != nil {
+			if imageErr != nil && imageErr.Code == "insufficient_quota" && imageErr.RetryAfter == 0 && lastLimitErr != nil && lastLimitErr.RetryAfter > 0 {
+				imageErr.RetryAfter = lastLimitErr.RetryAfter
+			}
+			return ImageResult{}, err
+		}
+		if accountSwitched {
+			accountSwitches++
+			if accountSwitches >= maxAccountSwitches {
+				return ImageResult{}, err
+			}
+			callLog.Add("账号限流切换其他账号重试", map[string]any{"position": index, "switch": accountSwitches, "error": err.Error()})
+			continue
+		}
+		if transientAttempts >= s.config.Image.AccountRetries {
+			return ImageResult{}, err
+		}
+		transientAttempts++
+		callLog.Add("更换账号重试", map[string]any{"position": index, "attempt": transientAttempts, "error": err.Error()})
+	}
+}
+
+func finishImageBatch(callLog *CallLog, results []ImageResult, errs <-chan error) ([]ImageResult, error) {
 	if err := <-errs; err != nil {
 		detail := map[string]any{"error": err.Error()}
 		var imageErr *ImageError
@@ -598,17 +654,6 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 	}
 	callLog.Save("调用完成", "success", map[string]any{"urls": urls})
 	return results, nil
-}
-
-func (s *AIService) isImageChannelModel(model string) bool {
-	for _, channel := range s.config.ActiveImageChannels() {
-		for _, item := range append(append([]string(nil), channel.Models...), channel.Model) {
-			if item == model {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (s *AIService) IsImageModel(model string) bool { return model == s.config.ImageModelName }

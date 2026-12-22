@@ -73,12 +73,10 @@ func (s *CatalogService) List(ctx context.Context, refresh bool) ([]string, erro
 	if s.config.ImageModelName != "" {
 		union[s.config.ImageModelName] = true
 	}
-	if s.config.UseImageChannelMode() {
-		for _, channel := range s.config.ActiveImageChannels() {
-			for _, model := range append(append([]string(nil), channel.Models...), channel.Model) {
-				if strings.TrimSpace(model) != "" {
-					union[strings.TrimSpace(model)] = true
-				}
+	for _, channel := range s.config.ActiveImageChannels() {
+		for _, model := range append(append([]string(nil), channel.Models...), channel.Model) {
+			if strings.TrimSpace(model) != "" {
+				union[strings.TrimSpace(model)] = true
 			}
 		}
 	}

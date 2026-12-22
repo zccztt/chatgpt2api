@@ -188,9 +188,6 @@ func (c *Config) Public() map[string]any {
 func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if enablingImageChannels, ok := values["image_channel_mode"].(bool); ok && enablingImageChannels && !hasActiveImageChannel(c.Image.Channels) {
-		return nil, errors.New("请先添加至少一个已启用且配置了 API Key 的图片渠道")
-	}
 	image, _ := c.raw["image"].(map[string]any)
 	if image == nil {
 		image = map[string]any{}
@@ -338,15 +335,6 @@ func (c *Config) ImageChannelAPIKey(id string) (string, bool) {
 	return "", false
 }
 
-func hasActiveImageChannel(channels []ImageChannel) bool {
-	for _, channel := range channels {
-		if channel.Enabled && channel.APIKey != "" && channel.ID != "" {
-			return true
-		}
-	}
-	return false
-}
-
 func (c *Config) UseImageChannelMode() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -404,9 +392,6 @@ func (c *Config) SaveImageChannel(channel ImageChannel) (PublicImageChannel, err
 	} else {
 		channels = append(channels, channel)
 	}
-	if c.Image.ChannelMode && !hasActiveImageChannel(channels) {
-		return PublicImageChannel{}, errors.New("启用中转模式时至少保留一个已启用且配置了 API Key 的图片渠道")
-	}
 	if err := c.persistImageChannelsLocked(channels); err != nil {
 		return PublicImageChannel{}, err
 	}
@@ -447,9 +432,6 @@ func (c *Config) DeleteImageChannel(id string) error {
 	channels := make([]ImageChannel, 0, len(c.Image.Channels)-1)
 	channels = append(channels, c.Image.Channels[:index]...)
 	channels = append(channels, c.Image.Channels[index+1:]...)
-	if c.Image.ChannelMode && !hasActiveImageChannel(channels) {
-		return errors.New("请先关闭图片中转模式，再删除最后一个已启用渠道")
-	}
 	return c.persistImageChannelsLocked(channels)
 }
 

@@ -100,9 +100,47 @@ func (d *imageChannelDispatcher) release(id string) {
 	d.mu.Unlock()
 }
 
+// tryAcquire returns an immediately available channel without waiting. The
+// regular account pool can use the request when every channel is at capacity.
+func (d *imageChannelDispatcher) tryAcquire(channels []config.ImageChannel, excluded map[string]bool) (config.ImageChannel, func(), bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	selected, selectedLoad := -1, 2.0
+	if len(channels) == 0 {
+		return config.ImageChannel{}, nil, false
+	}
+	start := d.cursor % len(channels)
+	for offset := 0; offset < len(channels); offset++ {
+		index := (start + offset) % len(channels)
+		channel := channels[index]
+		if excluded[channel.ID] {
+			continue
+		}
+		limit := max(1, min(64, channel.Concurrency))
+		active := d.active[channel.ID]
+		if active >= limit {
+			continue
+		}
+		load := float64(active) / float64(limit)
+		if selected < 0 || load < selectedLoad {
+			selected, selectedLoad = index, load
+		}
+	}
+	if selected < 0 {
+		return config.ImageChannel{}, nil, false
+	}
+	channel := channels[selected]
+	d.active[channel.ID]++
+	d.cursor = (selected + 1) % len(channels)
+	return channel, func() { d.release(channel.ID) }, true
+}
+
 func (s *AIService) imagesViaChannels(ctx context.Context, request ImageRequest, callLog *CallLog, channels []config.ImageChannel) ([]ImageResult, error) {
-	if matching := imageChannelsForModel(channels, request.Model); len(matching) > 0 {
-		channels = matching
+	channels = imageChannelsForModel(channels, request.Model)
+	if len(channels) == 0 {
+		err := newImageError(fmt.Errorf("所选图片模型没有可用的中转渠道：%s", request.Model))
+		callLog.Save("调用失败", "failed", map[string]any{"error": err.Error()})
+		return nil, err
 	}
 	results := make([]ImageResult, request.Count)
 	errs := make(chan error, request.Count)
@@ -163,9 +201,7 @@ func (s *AIService) generateImageViaChannels(ctx context.Context, request ImageR
 		}
 		excluded[channel.ID] = true
 		callLog.Add("分配图片中转渠道", map[string]any{"position": index, "channel": channel.Name})
-		channelRequest := request
-		channelRequest.Model = selectedImageChannelModel(channel, request.Model)
-		data, revisedPrompt, retryable, err := s.requestImageChannel(ctx, channel, channelRequest)
+		result, retryable, err := s.generateImageOnChannel(ctx, request, callLog, index, channel)
 		release()
 		if err != nil {
 			lastErr = err
@@ -175,19 +211,56 @@ func (s *AIService) generateImageViaChannels(ctx context.Context, request ImageR
 			callLog.Add("中转渠道请求失败，切换其他渠道", map[string]any{"position": index, "error": err.Error()})
 			continue
 		}
-		if revisedPrompt == "" {
-			revisedPrompt = request.Prompt
-		}
-		stored, err := s.images.Save(ctx, data, request.BaseURL, request.Prompt)
-		if err != nil {
-			return ImageResult{}, err
-		}
-		return ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: revisedPrompt}, nil
+		return result, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("没有可用的图片中转渠道")
 	}
 	return ImageResult{}, lastErr
+}
+
+func (s *AIService) generateImageViaAvailableChannels(ctx context.Context, request ImageRequest, callLog *CallLog, index int, channels []config.ImageChannel) (ImageResult, bool, error) {
+	excluded := make(map[string]bool, len(channels))
+	attempted := false
+	var lastErr error
+	for len(excluded) < len(channels) {
+		channel, release, available := s.channels.tryAcquire(channels, excluded)
+		if !available {
+			return ImageResult{}, attempted, lastErr
+		}
+		excluded[channel.ID] = true
+		attempted = true
+		callLog.Add("分配图片中转渠道", map[string]any{"position": index, "channel": channel.Name})
+		result, retryable, err := s.generateImageOnChannel(ctx, request, callLog, index, channel)
+		release()
+		if err == nil {
+			return result, true, nil
+		}
+		lastErr = err
+		if !retryable || ctx.Err() != nil {
+			return ImageResult{}, true, err
+		}
+		callLog.Add("中转渠道请求失败，改用其他图片上游", map[string]any{"position": index, "error": err.Error()})
+	}
+	return ImageResult{}, attempted, lastErr
+}
+
+func (s *AIService) generateImageOnChannel(ctx context.Context, request ImageRequest, callLog *CallLog, index int, channel config.ImageChannel) (ImageResult, bool, error) {
+	channelRequest := request
+	channelRequest.Model = selectedImageChannelModel(channel, request.Model)
+	data, revisedPrompt, retryable, err := s.requestImageChannel(ctx, channel, channelRequest)
+	if err != nil {
+		return ImageResult{}, retryable, err
+	}
+	if revisedPrompt == "" {
+		revisedPrompt = request.Prompt
+	}
+	stored, err := s.images.Save(ctx, data, request.BaseURL, request.Prompt)
+	if err != nil {
+		return ImageResult{}, false, err
+	}
+	callLog.Add("图片已保存", map[string]any{"position": index, "channel": channel.Name, "url": stored.URL})
+	return ImageResult{B64: base64.StdEncoding.EncodeToString(data), URL: stored.URL, RevisedPrompt: revisedPrompt}, false, nil
 }
 
 func selectedImageChannelModel(channel config.ImageChannel, requested string) string {
@@ -317,13 +390,13 @@ func decodeImageChannelResponse(ctx context.Context, client *http.Client, respon
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(responseBody, &result); err != nil || len(result.Data) == 0 {
-		return nil, "", true, errors.New("图片中转渠道未返回 b64_json 图片数据")
+		return nil, "", true, errors.New("图片中转渠道响应中没有可识别的图片结果，需返回 data[0].b64_json 或 data[0].url")
 	}
 	if result.Data[0].URL != "" {
 		return downloadImageChannelURL(ctx, client, result.Data[0].URL, "", result.Data[0].RevisedPrompt)
 	}
 	if result.Data[0].B64JSON == "" {
-		return nil, "", true, errors.New("图片中转渠道未返回 b64_json 图片数据")
+		return nil, "", true, errors.New("图片中转渠道响应中没有可识别的图片结果，需返回 data[0].b64_json 或 data[0].url")
 	}
 	encoded, err := base64.StdEncoding.DecodeString(result.Data[0].B64JSON)
 	if err != nil {

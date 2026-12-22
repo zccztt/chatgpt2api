@@ -29,12 +29,10 @@ func (h *CatalogHandler) list(c *gin.Context) {
 		return
 	}
 	channelModels := map[string]bool{}
-	if h.config.UseImageChannelMode() {
-		for _, channel := range h.config.ActiveImageChannels() {
-			for _, model := range append(append([]string(nil), channel.Models...), channel.Model) {
-				if model = strings.TrimSpace(model); model != "" {
-					channelModels[model] = true
-				}
+	for _, channel := range h.config.ActiveImageChannels() {
+		for _, model := range append(append([]string(nil), channel.Models...), channel.Model) {
+			if model = strings.TrimSpace(model); model != "" {
+				channelModels[model] = true
 			}
 		}
 	}
